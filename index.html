@@ -73,7 +73,7 @@
   .actions { margin-top: 12px; display: none; gap: 8px; }
   .actions.show { display: flex; }
   #details { margin-top: 28px; }
-  #details h2 { font-size: 1.05rem; margin: 24px 0 8px; }
+  #details h2 { font-size: 1.05rem; margin: 20px 0 8px; }
   dl.summary { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; font-size: 0.95rem; }
   dl.summary dt { color: var(--muted); }
   dl.summary dd { margin: 0; }
@@ -96,7 +96,9 @@
   .compare-card .text { line-height: 1.7; }
   .compare-card .diff { background: color-mix(in srgb, var(--flash) 45%, transparent); border-radius: 3px; }
   .compare-note { color: var(--muted); font-size: 0.85rem; margin: 10px 0 0; }
-  details.raw summary { cursor: pointer; margin-top: 24px; font-weight: 600; }
+  #details details > summary { cursor: pointer; font-weight: 600; }
+  details.info dl { margin-top: 10px; }
+  details.raw summary { margin-top: 24px; }
   details.raw pre { font-size: 0.8rem; overflow-x: auto; padding: 12px; border: 1px solid var(--border);
                     border-radius: 6px; max-height: 420px; }
 </style>
@@ -148,8 +150,10 @@
     <p class="compare-note">Highlighted words are where the two transcripts differ.</p>
   </section>
   <section id="details" hidden>
-    <h2>Details</h2>
-    <dl class="summary" id="summary"></dl>
+    <details class="info">
+      <summary>Details</summary>
+      <dl class="summary" id="summary"></dl>
+    </details>
     <div id="words-section">
       <h2>Word timestamps</h2>
       <div class="table-wrap">

@@ -1,4 +1,4 @@
-"""Local web UI for CohereLabs/cohere-transcribe-2.0-nano.
+"""Local web UI for the Cohere Transcribe 2 speech recognition models (Nano and full).
 
 Run with:  .venv/bin/python server.py   then open http://127.0.0.1:8777/
 """
@@ -21,13 +21,21 @@ from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-MODEL_ID = "CohereLabs/cohere-transcribe-2.0-nano"
+MODELS = {
+    "nano": {"id": "CohereLabs/cohere-transcribe-2.0-nano", "label": "Nano (450M)"},
+    "full": {"id": "CohereLabs/cohere-transcribe-2.0", "label": "Full (2B)"},
+}
+DEFAULT_MODEL = "nano"
 LANGUAGES = ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"]
 SAMPLE_RATE = 16_000
 HERE = pathlib.Path(__file__).parent
 
-state = {}
+state = {"device": None, "models": {}, "status": {key: "waiting" for key in MODELS}}
 lock = threading.Lock()  # one inference at a time on the GPU
+
+
+class ModelNotReady(Exception):
+    pass
 
 
 def pick_device():
@@ -38,17 +46,26 @@ def pick_device():
     return "cpu"
 
 
-def load_model():
+def load_model(key):
     from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
 
-    device = pick_device()
-    print(f"Loading {MODEL_ID} on {device}...")
-    state["processor"] = AutoProcessor.from_pretrained(MODEL_ID)
-    state["model"] = AutoModelForSpeechSeq2Seq.from_pretrained(MODEL_ID, device_map=device)
-    state["device"] = device
-    # Warm up so the first real request isn't slow
-    transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32), "en", "verbatim", True)
-    print("Model ready.")
+    model_id = MODELS[key]["id"]
+    state["device"] = device = state["device"] or pick_device()
+    state["status"][key] = "loading"
+    print(f"Loading {model_id} on {device}...")
+    try:
+        processor = AutoProcessor.from_pretrained(model_id)
+        model = AutoModelForSpeechSeq2Seq.from_pretrained(model_id, device_map=device)
+        state["models"][key] = (processor, model)
+        # Warm up so the first real request isn't slow
+        transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32), "en", "verbatim", True, key)
+    except Exception as e:
+        state["models"].pop(key, None)
+        state["status"][key] = f"error: {e}"
+        print(f"Failed to load {model_id}: {e}")
+        return
+    state["status"][key] = "ready"
+    print(f"{model_id} ready.")
 
 
 def decode_audio(data: bytes) -> np.ndarray:
@@ -63,8 +80,10 @@ def decode_audio(data: bytes) -> np.ndarray:
     return np.frombuffer(proc.stdout, dtype=np.float32).copy()
 
 
-def transcribe(audio: np.ndarray, language, mode: str, timestamps: bool) -> dict:
-    processor, model = state["processor"], state["model"]
+def transcribe(audio: np.ndarray, language, mode: str, timestamps: bool, model_key: str = DEFAULT_MODEL) -> dict:
+    if model_key not in state["models"]:
+        raise ModelNotReady(f"{MODELS[model_key]['label']} is not ready ({state['status'][model_key]})")
+    processor, model = state["models"][model_key]
     with lock, torch.inference_mode():
         start = time.perf_counter()
         inputs = processor.apply_transcription_request(
@@ -87,7 +106,7 @@ def transcribe(audio: np.ndarray, language, mode: str, timestamps: bool) -> dict
             text = processor.decode(out, skip_special_tokens=True, audio_chunk_index=chunk_index)[0]
             words = None
         elapsed = time.perf_counter() - start
-    return {"text": text, "words": words, "elapsed": elapsed}
+    return {"text": text, "words": words, "elapsed": elapsed, "model": model_key}
 
 
 async def homepage(request: Request):
@@ -96,7 +115,12 @@ async def homepage(request: Request):
 
 
 async def info(request: Request):
-    return JSONResponse({"model": MODEL_ID, "device": state.get("device"), "languages": LANGUAGES})
+    return JSONResponse({
+        "device": state["device"],
+        "languages": LANGUAGES,
+        "models": [{"key": k, "id": m["id"], "label": m["label"], "status": state["status"][k]}
+                   for k, m in MODELS.items()],
+    })
 
 
 async def transcribe_endpoint(request: Request):
@@ -111,6 +135,9 @@ async def transcribe_endpoint(request: Request):
     if mode not in ("verbatim", "clean"):
         return JSONResponse({"error": f"Unsupported mode {mode!r}"}, status_code=400)
     timestamps = form.get("timestamps") == "1"
+    model_key = form.get("model") or DEFAULT_MODEL
+    if model_key not in MODELS:
+        return JSONResponse({"error": f"Unknown model {model_key!r}"}, status_code=400)
 
     data = await upload.read()
     try:
@@ -120,7 +147,10 @@ async def transcribe_endpoint(request: Request):
     if len(audio) < SAMPLE_RATE // 10:
         return JSONResponse({"error": "Audio is too short"}, status_code=400)
 
-    result = await asyncio.to_thread(transcribe, audio, language, mode, timestamps)
+    try:
+        result = await asyncio.to_thread(transcribe, audio, language, mode, timestamps, model_key)
+    except ModelNotReady as e:
+        return JSONResponse({"error": str(e)}, status_code=503)
     result["duration"] = len(audio) / SAMPLE_RATE
     return JSONResponse(result)
 
@@ -165,8 +195,8 @@ def decapitalize(text):
 
 
 class LiveSession:
-    def __init__(self, language, mode):
-        self.language, self.mode = language, mode
+    def __init__(self, language, mode, model_key):
+        self.language, self.mode, self.model_key = language, mode, model_key
         self.pending, self.pending_lock = [], threading.Lock()
         self.carry = np.zeros(0, dtype=np.float32)
         self.total = 0                  # samples seen, absolute timeline
@@ -195,7 +225,7 @@ class LiveSession:
         return rms > max(0.006, noise * 3)
 
     def _run(self, audio, timestamps):
-        return transcribe(audio, self.language, self.mode, timestamps)
+        return transcribe(audio, self.language, self.mode, timestamps, self.model_key)
 
     def _commit(self, audio, start_sample):
         """Transcribe a whole utterance with timestamps and emit it as final."""
@@ -296,10 +326,12 @@ async def live_endpoint(ws: WebSocket):
     await ws.accept()
     language = ws.query_params.get("language") or None
     mode = ws.query_params.get("mode", "verbatim")
-    if (language is not None and language not in LANGUAGES) or mode not in ("verbatim", "clean"):
-        await ws.close(code=1008, reason="Bad language or mode")
+    model_key = ws.query_params.get("model") or DEFAULT_MODEL
+    if (language is not None and language not in LANGUAGES) or mode not in ("verbatim", "clean") \
+            or model_key not in state["models"]:
+        await ws.close(code=1008, reason="Bad language or mode, or model not ready")
         return
-    session = LiveSession(language, mode)
+    session = LiveSession(language, mode, model_key)
     closed = asyncio.Event()
 
     async def receive():
@@ -338,7 +370,11 @@ async def live_endpoint(ws: WebSocket):
 
 @contextlib.asynccontextmanager
 async def lifespan(app):
-    await asyncio.to_thread(load_model)
+    await asyncio.to_thread(load_model, DEFAULT_MODEL)
+    # Load the other models in the background so the page is usable straight away
+    for key in MODELS:
+        if key != DEFAULT_MODEL:
+            threading.Thread(target=load_model, args=(key,), daemon=True).start()
     yield
 
 

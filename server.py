@@ -26,6 +26,7 @@ MODELS = {
     "full": {"id": "CohereLabs/cohere-transcribe-2.0", "label": "Full (2B)"},
 }
 DEFAULT_MODEL = "nano"
+enabled_models = [DEFAULT_MODEL]  # --full adds "full"
 LANGUAGES = ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"]
 SAMPLE_RATE = 16_000
 HERE = pathlib.Path(__file__).parent
@@ -119,7 +120,7 @@ async def info(request: Request):
         "device": state["device"],
         "languages": LANGUAGES,
         "models": [{"key": k, "id": m["id"], "label": m["label"], "status": state["status"][k]}
-                   for k, m in MODELS.items()],
+                   for k, m in MODELS.items() if k in enabled_models],
     })
 
 
@@ -136,7 +137,7 @@ async def transcribe_endpoint(request: Request):
         return JSONResponse({"error": f"Unsupported mode {mode!r}"}, status_code=400)
     timestamps = form.get("timestamps") == "1"
     model_key = form.get("model") or DEFAULT_MODEL
-    if model_key not in MODELS:
+    if model_key not in enabled_models:
         return JSONResponse({"error": f"Unknown model {model_key!r}"}, status_code=400)
 
     data = await upload.read()
@@ -372,7 +373,7 @@ async def live_endpoint(ws: WebSocket):
 async def lifespan(app):
     await asyncio.to_thread(load_model, DEFAULT_MODEL)
     # Load the other models in the background so the page is usable straight away
-    for key in MODELS:
+    for key in enabled_models:
         if key != DEFAULT_MODEL:
             threading.Thread(target=load_model, args=(key,), daemon=True).start()
     yield
@@ -394,5 +395,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8777)
+    parser.add_argument("--full", action="store_true",
+                        help="Also load the full 2B model (4.3 GB download), enabling the model picker and comparison")
     args = parser.parse_args()
+    if args.full:
+        enabled_models.append("full")
     uvicorn.run(app, host=args.host, port=args.port)

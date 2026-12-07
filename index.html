@@ -17,6 +17,7 @@
             --field-fg: #e8e8e8; --field-border: #4a4f57; --field-bg: #202020; }
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body { font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
          background: var(--bg); color: var(--fg); margin: 0; }
   main { max-width: 760px; margin: 0 auto; padding: 32px 20px 64px; }
@@ -117,7 +118,7 @@
   </div>
 
   <div class="options">
-    <label>Model
+    <label id="model-field" hidden>Model
       <select id="model"></select>
     </label>
     <label>Language
@@ -131,7 +132,7 @@
     </label>
     <label><input type="checkbox" id="timestamps" checked> Word timestamps</label>
     <button class="primary" id="go" disabled>Transcribe</button>
-    <button id="compare-btn" disabled>Compare models</button>
+    <button id="compare-btn" disabled hidden>Compare models</button>
   </div>
 
   <audio id="player" controls hidden></audio>
@@ -182,6 +183,8 @@ function updateButtons() {
 }
 
 function renderModels() {
+  // The picker and comparison only appear when the server was started with --full
+  $("model-field").hidden = $("compare-btn").hidden = models.length < 2;
   const sel = $("model"), current = sel.value;
   sel.textContent = "";
   for (const m of models) {

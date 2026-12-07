@@ -17,7 +17,7 @@ import torch
 import uvicorn
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse
+from starlette.responses import FileResponse, JSONResponse, PlainTextResponse
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
@@ -55,8 +55,14 @@ def load_model(key):
     state["status"][key] = "loading"
     print(f"Loading {model_id} on {device}...")
     try:
-        processor = AutoProcessor.from_pretrained(model_id)
-        model = AutoModelForSpeechSeq2Seq.from_pretrained(model_id, device_map=device)
+        # Load from the local snapshot directory: with HF_HUB_OFFLINE=1, loading by repo ID
+        # silently falls back to the wrong tokenizer for word alignment (its subfolder is skipped)
+        from huggingface_hub import snapshot_download
+        path = snapshot_download(model_id)
+        processor = AutoProcessor.from_pretrained(path)
+        # bfloat16 weights are much slower than float32 on CPU
+        dtype = torch.float32 if device == "cpu" else "auto"
+        model = AutoModelForSpeechSeq2Seq.from_pretrained(path, device_map=device, dtype=dtype)
         state["models"][key] = (processor, model)
         # Warm up so the first real request isn't slow
         transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32), "en", "verbatim", True, key)
@@ -113,6 +119,10 @@ def transcribe(audio: np.ndarray, language, mode: str, timestamps: bool, model_k
 async def homepage(request: Request):
     # no-cache: browsers (Safari especially) otherwise keep showing an old copy of the page
     return FileResponse(HERE / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+async def robots_txt(request: Request):
+    return PlainTextResponse("User-agent: *\nDisallow: /\n")
 
 
 async def info(request: Request):
@@ -383,6 +393,7 @@ app = Starlette(
     routes=[
         Route("/", homepage),
         Route("/info", info),
+        Route("/robots.txt", robots_txt),
         Route("/transcribe", transcribe_endpoint, methods=["POST"]),
         WebSocketRoute("/live", live_endpoint),
     ],

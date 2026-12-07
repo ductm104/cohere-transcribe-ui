@@ -1,0 +1,642 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cohere Transcribe 2 Nano</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #fff; --fg: #1a1a1a; --muted: #666; --border: #d4d4d4;
+    --accent: #2357d9; --hl: #fde68a; --hl-fg: #1a1a1a; --err: #b42318; --flash: #fbbf24;
+    --field-fg: #1f2933; --field-border: #c4cbd3; --field-bg: #fff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161616; --fg: #e8e8e8; --muted: #9a9a9a; --border: #3a3a3a;
+            --accent: #7aa2ff; --hl: #a16207; --hl-fg: #fff; --err: #ff8a80; --flash: #b45309;
+            --field-fg: #e8e8e8; --field-border: #4a4f57; --field-bg: #202020; }
+  }
+  * { box-sizing: border-box; }
+  body { font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+         background: var(--bg); color: var(--fg); margin: 0; }
+  main { max-width: 760px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 1.5rem; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 24px; font-size: 0.9rem; }
+  #drop { border: 2px dashed var(--border); border-radius: 8px; padding: 28px; text-align: center; }
+  #drop.over { border-color: var(--accent); }
+  #drop p { margin: 0 0 12px; color: var(--muted); }
+  #drop .buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+  button { font: inherit; line-height: 1.25; padding: 0.5em 0.9em; border-radius: 6px;
+           border: 1px solid var(--field-border); background: var(--field-bg); color: var(--field-fg); cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  button.recording { background: var(--err); border-color: var(--err); color: #fff; }
+  .options { display: flex; flex-wrap: wrap; gap: 12px 20px; margin: 20px 0; align-items: center; }
+  label { font-size: 0.95rem; display: inline-flex; align-items: center; gap: 8px; }
+  select {
+    appearance: none;
+    -webkit-appearance: none;
+    font: inherit;
+    font-size: 0.95rem;
+    line-height: 1.25;
+    color: var(--field-fg);
+    padding: 0.5em 2.25em 0.5em 0.75em;
+    border: 1px solid var(--field-border);
+    border-radius: 6px;
+    background: var(--field-bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%23667085' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 0.75em center / 0.75em;
+    cursor: pointer;
+  }
+  select:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  select:disabled { opacity: 0.5; cursor: default; }
+  input[type=checkbox] { width: 1.1em; height: 1.1em; margin: 0; accent-color: var(--accent); }
+  #filename { margin-top: 12px; font-size: 0.9rem; }
+  audio { width: 100%; margin-top: 16px; }
+  #status { margin: 16px 0; color: var(--muted); min-height: 1.5em; }
+  #status.error { color: var(--err); }
+  #output { font-size: 1.1rem; line-height: 1.7; white-space: pre-wrap; }
+  #output span.w { cursor: pointer; border-radius: 3px; }
+  #output span.w:hover { text-decoration: underline; }
+  #output span.w.active { background: var(--hl); color: var(--hl-fg); }
+  #output .live-region { color: color-mix(in srgb, var(--fg) 55%, transparent); }
+  #output .tok.changed { animation: flash 1.4s ease-out; border-radius: 3px; }
+  #output .tok.added { animation: fadein 0.3s ease-out; }
+  @keyframes flash {
+    0%, 25% { background: var(--flash); color: var(--fg); }
+    100% { background: transparent; }
+  }
+  @keyframes fadein { from { opacity: 0; } to { opacity: 1; } }
+  #live.recording { background: var(--err); border-color: var(--err); color: #fff; }
+  #meter { display: inline-block; width: 60px; height: 8px; border: 1px solid var(--border);
+           border-radius: 4px; vertical-align: middle; margin-left: 8px; overflow: hidden; }
+  #meter div { height: 100%; width: 0; background: var(--accent); transition: width 0.08s; }
+  .actions { margin-top: 12px; display: none; gap: 8px; }
+  .actions.show { display: flex; }
+  #details { margin-top: 28px; }
+  #details h2 { font-size: 1.05rem; margin: 24px 0 8px; }
+  dl.summary { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; font-size: 0.95rem; }
+  dl.summary dt { color: var(--muted); }
+  dl.summary dd { margin: 0; }
+  table.words { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+  table.words th, table.words td { text-align: left; padding: 4px 10px; border-bottom: 1px solid var(--border); }
+  table.words th { color: var(--muted); font-weight: 600; position: sticky; top: 0; background: var(--bg); }
+  table.words td.num { font-variant-numeric: tabular-nums; text-align: right; }
+  table.words th.num { text-align: right; }
+  table.words tbody tr { cursor: pointer; }
+  table.words tbody tr:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+  table.words tr.active { background: var(--hl); color: var(--hl-fg); }
+  table.words tr.gap td { color: var(--muted); font-style: italic; cursor: default; }
+  .table-wrap { max-height: 420px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; }
+  details.raw summary { cursor: pointer; margin-top: 24px; font-weight: 600; }
+  details.raw pre { font-size: 0.8rem; overflow-x: auto; padding: 12px; border: 1px solid var(--border);
+                    border-radius: 6px; max-height: 420px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Cohere Transcribe 2 Nano</h1>
+  <p class="sub" id="info">Loading…</p>
+
+  <div id="drop">
+    <p>Drop an audio or video file here</p>
+    <div class="buttons">
+      <button id="choose">Choose file</button>
+      <button id="record">Record from microphone</button>
+      <button id="live">Live transcription</button>
+    </div>
+    <input type="file" id="file" accept="audio/*,video/*" hidden>
+    <div id="filename"></div>
+  </div>
+
+  <div class="options">
+    <label>Language
+      <select id="language"><option value="">Auto-detect</option></select>
+    </label>
+    <label>Mode
+      <select id="mode">
+        <option value="verbatim">Verbatim (keep fillers)</option>
+        <option value="clean">Clean</option>
+      </select>
+    </label>
+    <label><input type="checkbox" id="timestamps" checked> Word timestamps</label>
+    <button class="primary" id="go" disabled>Transcribe</button>
+  </div>
+
+  <audio id="player" controls hidden></audio>
+  <div id="status"></div>
+  <div id="output"></div>
+  <div class="actions" id="actions">
+    <button id="copy">Copy text</button>
+    <button id="srt">Download SRT</button>
+    <button id="json">Download JSON</button>
+  </div>
+  <section id="details" hidden>
+    <h2>Details</h2>
+    <dl class="summary" id="summary"></dl>
+    <div id="words-section">
+      <h2>Word timestamps</h2>
+      <div class="table-wrap">
+        <table class="words">
+          <thead><tr><th class="num">#</th><th>Word</th><th class="num">Start</th><th class="num">End</th><th class="num">Duration</th></tr></thead>
+          <tbody id="words-body"></tbody>
+        </table>
+      </div>
+    </div>
+    <details class="raw">
+      <summary>Raw JSON response</summary>
+      <pre id="raw"></pre>
+    </details>
+  </section>
+</main>
+<script>
+const LANG_NAMES = {ar:"Arabic", de:"German", el:"Greek", en:"English", es:"Spanish", fr:"French",
+  it:"Italian", ja:"Japanese", ko:"Korean", nl:"Dutch", pl:"Polish", pt:"Portuguese",
+  vi:"Vietnamese", zh:"Chinese"};
+const $ = id => document.getElementById(id);
+let audioBlob = null, audioName = null, result = null, recorder = null;
+
+fetch("/info").then(r => r.json()).then(info => {
+  $("info").textContent = `${info.model} · running locally on ${info.device}`;
+  for (const code of info.languages) {
+    const o = document.createElement("option");
+    o.value = code; o.textContent = LANG_NAMES[code] || code;
+    $("language").append(o);
+  }
+});
+
+function setAudio(blob, name) {
+  audioBlob = blob; audioName = name;
+  $("filename").textContent = name;
+  $("player").src = URL.createObjectURL(blob);
+  $("player").hidden = false;
+  $("go").disabled = false;
+  $("output").textContent = ""; $("actions").classList.remove("show");
+  $("details").hidden = true;
+  setStatus("");
+}
+function setStatus(msg, isError) {
+  $("status").textContent = msg;
+  $("status").classList.toggle("error", !!isError);
+}
+
+$("choose").onclick = () => $("file").click();
+$("file").onchange = e => { const f = e.target.files[0]; if (f) setAudio(f, f.name); };
+const drop = $("drop");
+drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = e => {
+  e.preventDefault(); drop.classList.remove("over");
+  const f = e.dataTransfer.files[0]; if (f) setAudio(f, f.name);
+};
+
+$("record").onclick = async () => {
+  if (recorder && recorder.state === "recording") { recorder.stop(); return; }
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({audio: true}); }
+  catch (e) { setStatus("Microphone access denied: " + e.message, true); return; }
+  const chunks = [];
+  recorder = new MediaRecorder(stream);
+  recorder.ondataavailable = e => chunks.push(e.data);
+  recorder.onstop = () => {
+    stream.getTracks().forEach(t => t.stop());
+    clearInterval(recorder.timer);
+    $("record").classList.remove("recording");
+    $("record").textContent = "Record from microphone";
+    setAudio(new Blob(chunks, {type: recorder.mimeType}), "Microphone recording");
+    transcribe();
+  };
+  recorder.start();
+  const t0 = Date.now();
+  $("record").classList.add("recording");
+  $("record").textContent = "Stop recording (0s)";
+  recorder.timer = setInterval(() => {
+    $("record").textContent = `Stop recording (${Math.round((Date.now() - t0) / 1000)}s)`;
+  }, 500);
+};
+
+$("go").onclick = transcribe;
+
+// ---- Live transcription ----
+// Captures the mic with an AudioWorklet, downsamples to 16 kHz mono float32
+// and streams it to /live. The server sends back "partial" text for the
+// utterance in progress and "final" text with word timestamps once committed.
+const WORKLET = `
+class Capture extends AudioWorkletProcessor {
+  constructor() { super(); this.buf = new Float32Array(2048); this.n = 0; }
+  process(inputs) {
+    const chans = inputs[0];
+    if (chans && chans.length) {
+      const len = chans[0].length;
+      for (let i = 0; i < len; i++) {
+        let v = 0;
+        for (const c of chans) v += c[i];
+        this.buf[this.n++] = v / chans.length;
+        if (this.n === this.buf.length) { this.port.postMessage(this.buf.slice()); this.n = 0; }
+      }
+    }
+    return true;
+  }
+}
+registerProcessor("capture", Capture);`;
+
+let live = null;
+
+function makeResampler(fromRate) {
+  const r = fromRate / 16000;
+  let rest = new Float32Array(0);
+  return chunk => {
+    const x = new Float32Array(rest.length + chunk.length);
+    x.set(rest); x.set(chunk, rest.length);
+    const n = Math.floor(x.length / r);
+    const out = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const s = Math.floor(i * r), e = Math.max(s + 1, Math.floor((i + 1) * r));
+      let sum = 0;
+      for (let j = s; j < e; j++) sum += x[j];
+      out[i] = sum / (e - s);
+    }
+    rest = x.slice(Math.floor(n * r));
+    return out;
+  };
+}
+
+function wavBlob(samples) {
+  const buf = new ArrayBuffer(44 + samples.length * 2), v = new DataView(buf);
+  const str = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  str(0, "RIFF"); v.setUint32(4, 36 + samples.length * 2, true); str(8, "WAVE");
+  str(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, "data"); v.setUint32(40, samples.length * 2, true);
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  return new Blob([buf], {type: "audio/wav"});
+}
+
+function joinText(parts) {
+  const cjk = /[぀-ヿ㐀-鿿]/;
+  return parts.reduce((acc, p) => !acc ? p : acc + (cjk.test(acc.slice(-1)) && cjk.test(p[0]) ? "" : " ") + p, "");
+}
+
+// Live text is kept as word tokens. Each update is aligned against what is on
+// screen (longest common subsequence), so unchanged words stay put, corrected
+// words flash and new words fade in.
+const CJK_RE = /[\u3040-\u30ff\u3400-\u9fff]/;
+function tokenize(text) {
+  if (!text) return [];
+  if (CJK_RE.test(text) && window.Intl && Intl.Segmenter) {
+    return [...new Intl.Segmenter(undefined, {granularity: "word"}).segment(text)]
+      .map(s => s.segment).filter(s => s.trim());
+  }
+  return text.split(/\s+/).filter(Boolean);
+}
+const norm = w => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+
+function align(oldT, newT) {
+  const a = oldT.map(norm), b = newT.map(norm), n = a.length, m = b.length;
+  const dp = Array.from({length: n + 1}, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--)
+    for (let j = m - 1; j >= 0; j--)
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  const map = new Array(m).fill(-1);
+  for (let i = 0, j = 0; i < n && j < m;) {
+    if (a[i] === b[j]) map[j++] = i++;
+    else if (dp[i + 1][j] >= dp[i][j + 1]) i++;
+    else j++;
+  }
+  return map;
+}
+
+function tokenEl(text, cls) {
+  const el = document.createElement("span");
+  el.className = "tok " + cls;
+  el.textContent = text + (CJK_RE.test(text) ? "" : " ");  // trailing space keeps line wrapping working
+  el.addEventListener("animationend", () => el.classList.remove("changed", "added"));
+  return el;
+}
+
+// Turn oldItems ({text, el}) into items for newTokens, reusing matched elements.
+function morph(oldItems, newTokens) {
+  const map = align(oldItems.map(o => o.text), newTokens);
+  const items = [];
+  let prevOld = -1, gap = 0;
+  newTokens.forEach((t, j) => {
+    const oi = map[j];
+    if (oi >= 0) {
+      const it = oldItems[oi];
+      if (it.text !== t) {  // same word, different case or punctuation: update quietly
+        it.text = t;
+        it.el.textContent = t + (CJK_RE.test(t) ? "" : " ");
+      }
+      items.push(it);
+      prevOld = oi;
+      return;
+    }
+    if (j === 0 || map[j - 1] >= 0) {
+      // Start of a run of new words: how many old words did it replace?
+      const next = map.slice(j + 1).find(x => x >= 0);
+      gap = (next ?? oldItems.length) - prevOld - 1;
+    }
+    items.push({text: t, el: tokenEl(t, gap-- > 0 ? "changed" : "added")});
+  });
+  const matched = map.filter(x => x >= 0);
+  return {items, lastMatched: matched.length ? matched[matched.length - 1] : -1};
+}
+
+// Make container's children exactly els, moving as few nodes as possible
+function patch(container, els) {
+  let cur = container.firstChild;
+  for (const el of els) {
+    if (cur === el) { cur = cur.nextSibling; continue; }
+    container.insertBefore(el, cur);
+  }
+  while (cur) { const next = cur.nextSibling; cur.remove(); cur = next; }
+}
+
+function nearBottom() { return window.innerHeight + window.scrollY >= document.body.scrollHeight - 120; }
+
+function livePartial(text) {
+  const stick = nearBottom();
+  live.items = morph(live.items, tokenize(text)).items;
+  patch(live.liveEl, live.items.map(i => i.el));
+  if (stick) window.scrollTo(0, document.body.scrollHeight);
+}
+
+function liveFinal(text) {
+  const stick = nearBottom();
+  const {items, lastMatched} = morph(live.items, tokenize(text));
+  for (const it of items) live.committedEl.append(it.el);  // these become solid text
+  live.items = live.items.slice(lastMatched + 1);           // anything not yet committed stays live
+  patch(live.liveEl, live.items.map(i => i.el));
+  if (stick) window.scrollTo(0, document.body.scrollHeight);
+}
+
+function liveStatus() {
+  const t = live.sent / 16000;
+  const lat = live.latency != null ? ` · model ${live.latency.toFixed(2)}s per update` : "";
+  $("status").innerHTML = "";
+  $("status").append(`Listening · ${t.toFixed(1)}s${lat}`);
+  const m = document.createElement("span"); m.id = "meter";
+  const bar = document.createElement("div"); bar.style.width = Math.min(100, live.level * 400) + "%";
+  m.append(bar); $("status").append(m);
+}
+
+async function startLive() {
+  // Create the AudioContext straight from the click: iOS Safari leaves it
+  // suspended (silent) if it is created after an await.
+  const ctx = new AudioContext();
+  ctx.resume();
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
+  } catch (e) { ctx.close(); setStatus("Microphone access denied: " + e.message, true); return; }
+  await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], {type: "application/javascript"})));
+  const src = ctx.createMediaStreamSource(stream);
+  const node = new AudioWorkletNode(ctx, "capture");
+  src.connect(node); node.connect(ctx.destination);  // node outputs silence; connecting keeps it running
+
+  const params = new URLSearchParams({language: $("language").value, mode: $("mode").value});
+  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/live?${params}`);
+  ws.binaryType = "arraybuffer";
+  const session = live = {stream, ctx, ws, chunks: [], sent: 0, finals: [], items: [], latency: null, level: 0,
+          elapsed: 0, request: {language: $("language").value || null, mode: $("mode").value, timestamps: true}};
+  const resample = makeResampler(ctx.sampleRate);
+  node.port.onmessage = e => {
+    if (live !== session) return;
+    const pcm = resample(e.data);
+    let peak = 0;
+    for (const v of pcm) peak = Math.max(peak, Math.abs(v));
+    live.level = live.level * 0.7 + peak * 0.3;
+    if (ws.readyState === WebSocket.OPEN && !live.stopping) {
+      live.chunks.push(pcm); live.sent += pcm.length;
+      ws.send(pcm.buffer);
+    }
+    liveStatus();
+  };
+  ws.onmessage = e => {
+    if (live !== session) return;
+    const msg = JSON.parse(e.data);
+    if (msg.elapsed != null) { live.latency = msg.elapsed; live.elapsed += msg.elapsed; }
+    if (msg.type === "partial") livePartial(msg.text);
+    else if (msg.type === "final") { live.finals.push(msg); liveFinal(msg.text); }
+    else if (msg.type === "done") finishLive();
+  };
+  ws.onclose = () => { if (live === session && !session.done) finishLive(); };
+  ws.onerror = () => { if (live === session) setStatus("Live connection failed", true); };
+
+  audioBlob = null; result = null;
+  $("player").hidden = true; $("details").hidden = true; $("actions").classList.remove("show");
+  $("output").textContent = ""; $("filename").textContent = "";
+  live.committedEl = document.createElement("span");
+  live.liveEl = document.createElement("span");
+  live.liveEl.className = "live-region";
+  $("output").append(live.committedEl, live.liveEl);
+  $("go").disabled = true; $("record").disabled = true; $("choose").disabled = true;
+  $("live").classList.add("recording"); $("live").textContent = "Stop live transcription";
+  $("language").disabled = $("mode").disabled = true;
+}
+
+function stopLive() {
+  if (!live || live.stopping) return;
+  live.stopping = true;
+  live.stream.getTracks().forEach(t => t.stop());
+  live.ctx.close();
+  $("live").disabled = true;
+  setStatus("Finishing…");
+  if (live.ws.readyState === WebSocket.OPEN) live.ws.send("stop");
+  const session = live;
+  setTimeout(() => { if (live === session && !session.done) finishLive(); }, 15000);
+}
+
+function finishLive() {
+  if (!live || live.done) return;
+  live.done = true;
+  if (!live.stopping) { live.stream.getTracks().forEach(t => t.stop()); live.ctx.close(); }
+  try { live.ws.close(); } catch {}
+  $("live").classList.remove("recording"); $("live").textContent = "Live transcription";
+  $("live").disabled = false; $("record").disabled = false; $("choose").disabled = false;
+  $("language").disabled = $("mode").disabled = false;
+
+  const all = new Float32Array(live.sent);
+  let o = 0; for (const c of live.chunks) { all.set(c, o); o += c.length; }
+  if (!all.length) { setStatus(""); live = null; return; }
+  setAudio(wavBlob(all), "Live recording");
+  const data = {
+    text: joinText(live.finals.map(f => f.text)),
+    words: live.finals.flatMap(f => f.words),
+    elapsed: live.elapsed,
+    duration: all.length / 16000,
+  };
+  result = data;
+  render(data);
+  renderDetails(data, live.request);
+  setStatus(`Live: ${data.duration.toFixed(1)}s of audio, ${live.finals.length} committed segment(s). Press Transcribe to re-run it as a single batch for comparison.`);
+  live = null;
+}
+
+$("live").onclick = () => (live ? stopLive() : startLive());
+async function transcribe() {
+  if (!audioBlob) return;
+  const fd = new FormData();
+  fd.append("audio", audioBlob, audioName);
+  fd.append("language", $("language").value);
+  fd.append("mode", $("mode").value);
+  fd.append("timestamps", $("timestamps").checked ? "1" : "0");
+  $("go").disabled = true;
+  setStatus("Transcribing…");
+  $("output").textContent = ""; $("actions").classList.remove("show");
+  $("details").hidden = true;
+  const request = {
+    language: $("language").value || null,
+    mode: $("mode").value,
+    timestamps: $("timestamps").checked,
+  };
+  try {
+    const r = await fetch("/transcribe", {method: "POST", body: fd});
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || r.statusText);
+    result = data;
+    render(data);
+    renderDetails(data, request);
+    const speed = data.duration / data.elapsed;
+    setStatus(`${data.duration.toFixed(1)}s of audio transcribed in ${data.elapsed.toFixed(2)}s (${speed.toFixed(0)}× real time)`);
+  } catch (e) {
+    setStatus("Error: " + e.message, true);
+  } finally {
+    $("go").disabled = false;
+  }
+}
+
+function render(data) {
+  const out = $("output");
+  out.textContent = "";
+  if (data.words && data.words.length) {
+    const cjk = /[぀-ヿ㐀-鿿]/.test(data.text);
+    data.words.forEach((w, i) => {
+      const s = document.createElement("span");
+      s.className = "w"; s.textContent = w.text;
+      s.title = `${w.start.toFixed(2)}–${w.end.toFixed(2)}s`;
+      s.dataset.i = i;
+      s.onclick = () => seek(w.start);
+      out.append(s);
+      if (!cjk && i < data.words.length - 1) out.append(" ");
+    });
+  } else {
+    out.textContent = data.text;
+  }
+  $("srt").hidden = !(data.words && data.words.length);
+  $("actions").classList.add("show");
+}
+
+function seek(t) { $("player").currentTime = t; $("player").play(); }
+
+function renderDetails(data, request) {
+  const words = data.words || [];
+  const speech = words.reduce((sum, w) => sum + (w.end - w.start), 0);
+  const rows = [
+    ["File", audioName],
+    ["Language", request.language ? `${LANG_NAMES[request.language]} (${request.language})` : "Auto-detect"],
+    ["Mode", request.mode],
+    ["Audio duration", `${data.duration.toFixed(2)} s`],
+    ["Processing time", `${data.elapsed.toFixed(3)} s`],
+    ["Speed", `${(data.duration / data.elapsed).toFixed(1)}× real time`],
+    ["Characters", data.text.length.toLocaleString()],
+  ];
+  if (words.length) {
+    rows.push(
+      ["Words", words.length.toLocaleString()],
+      ["First word starts", `${words[0].start.toFixed(2)} s`],
+      ["Last word ends", `${words[words.length - 1].end.toFixed(2)} s`],
+      ["Time spent speaking", `${speech.toFixed(2)} s (${(100 * speech / data.duration).toFixed(0)}% of audio)`],
+      ["Speaking rate", `${(words.length / (speech / 60)).toFixed(0)} words per minute of speech`],
+    );
+  } else {
+    rows.push(["Word timestamps", "Not requested"]);
+  }
+  const dl = $("summary");
+  dl.textContent = "";
+  for (const [k, v] of rows) {
+    const dt = document.createElement("dt"); dt.textContent = k;
+    const dd = document.createElement("dd"); dd.textContent = v;
+    dl.append(dt, dd);
+  }
+
+  const tbody = $("words-body");
+  tbody.textContent = "";
+  words.forEach((w, i) => {
+    // Show pauses longer than half a second as their own row
+    const prevEnd = i ? words[i - 1].end : 0;
+    if (w.start - prevEnd >= 0.5) {
+      const g = document.createElement("tr");
+      g.className = "gap";
+      g.innerHTML = `<td></td><td>pause</td><td class="num">${prevEnd.toFixed(2)}</td><td class="num">${w.start.toFixed(2)}</td><td class="num">${(w.start - prevEnd).toFixed(2)}</td>`;
+      tbody.append(g);
+    }
+    const tr = document.createElement("tr");
+    tr.dataset.i = i;
+    for (const [v, cls] of [[i + 1, "num"], [w.text, ""], [w.start.toFixed(2), "num"],
+                            [w.end.toFixed(2), "num"], [(w.end - w.start).toFixed(2), "num"]]) {
+      const td = document.createElement("td");
+      td.textContent = v; if (cls) td.className = cls;
+      tr.append(td);
+    }
+    tr.onclick = () => seek(w.start);
+    tbody.append(tr);
+  });
+  $("words-section").hidden = !words.length;
+
+  $("raw").textContent = JSON.stringify(data, null, 2);
+  $("details").hidden = false;
+}
+
+// Highlight the word under the playhead, in the transcript and the table
+let lastActive = -1;
+$("player").ontimeupdate = () => {
+  if (!result || !result.words) return;
+  const t = $("player").currentTime;
+  const idx = result.words.findIndex(w => t >= w.start && t < w.end);
+  if (idx === lastActive) return;
+  lastActive = idx;
+  document.querySelectorAll("#output span.w").forEach(s => s.classList.toggle("active", +s.dataset.i === idx));
+  document.querySelectorAll("#words-body tr[data-i]").forEach(tr => {
+    const on = +tr.dataset.i === idx;
+    tr.classList.toggle("active", on);
+    if (on && !$("player").paused) tr.scrollIntoView({block: "nearest"});
+  });
+};
+
+$("json").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(result, null, 2)], {type: "application/json"}));
+  a.download = (audioName || "transcript").replace(/\.[^.]+$/, "") + ".json";
+  a.click();
+};
+
+$("copy").onclick = () => navigator.clipboard.writeText(result.text);
+$("srt").onclick = () => {
+  const fmt = t => {
+    const ms = Math.round(t * 1000), h = Math.floor(ms / 3600000), m = Math.floor(ms / 60000) % 60,
+          s = Math.floor(ms / 1000) % 60, r = ms % 1000;
+    return `${String(h).padStart(2,"0")}:${String(m).padStart(2,"0")}:${String(s).padStart(2,"0")},${String(r).padStart(3,"0")}`;
+  };
+  // Group words into cues of up to ~7 words, breaking on sentence ends or long pauses
+  const cues = []; let cur = [];
+  result.words.forEach((w, i) => {
+    cur.push(w);
+    const next = result.words[i + 1];
+    if (!next || cur.length >= 7 || /[.!?。？！]$/.test(w.text) || next.start - w.end > 0.8) {
+      cues.push(cur); cur = [];
+    }
+  });
+  const srt = cues.map((c, i) =>
+    `${i + 1}\n${fmt(c[0].start)} --> ${fmt(c[c.length - 1].end)}\n${c.map(w => w.text).join(" ")}\n`
+  ).join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([srt], {type: "text/plain"}));
+  a.download = (audioName || "transcript").replace(/\.[^.]+$/, "") + ".srt";
+  a.click();
+};
+</script>
+</body>
+</html>

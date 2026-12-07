@@ -712,6 +712,16 @@ function renderDetails(data, request) {
   $("details").hidden = false;
 }
 
+// Scroll the word table's own box to show a row. scrollIntoView would scroll the page too.
+function scrollTableTo(tr) {
+  const wrap = tr.closest(".table-wrap");
+  const header = wrap.querySelector("thead").offsetHeight;
+  const rowTop = tr.getBoundingClientRect().top - wrap.getBoundingClientRect().top + wrap.scrollTop;
+  const rowBottom = rowTop + tr.offsetHeight;
+  if (rowTop < wrap.scrollTop + header) wrap.scrollTop = rowTop - header;
+  else if (rowBottom > wrap.scrollTop + wrap.clientHeight) wrap.scrollTop = rowBottom - wrap.clientHeight;
+}
+
 // Highlight the word under the playhead, in the transcript and the table
 let lastActive = -1;
 $("player").ontimeupdate = () => {
@@ -724,7 +734,7 @@ $("player").ontimeupdate = () => {
   document.querySelectorAll("#words-body tr[data-i]").forEach(tr => {
     const on = +tr.dataset.i === idx;
     tr.classList.toggle("active", on);
-    if (on && !$("player").paused) tr.scrollIntoView({block: "nearest"});
+    if (on && !$("player").paused) scrollTableTo(tr);
   });
 };
 

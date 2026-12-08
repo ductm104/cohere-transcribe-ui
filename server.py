@@ -1,4 +1,5 @@
-"""Local web UI for the Cohere Transcribe 2 speech recognition models (Nano and full).
+"""Local web UI for the Cohere Transcribe 2 speech recognition models (Nano and full),
+backed by Handy's transcribe.cpp (ggml/GGUF) engine.
 
 Run with:  .venv/bin/python server.py   then open http://127.0.0.1:8777/
 """
@@ -13,8 +14,9 @@ import threading
 import time
 
 import numpy as np
-import torch
+import transcribe_cpp
 import uvicorn
+from huggingface_hub import hf_hub_download
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, PlainTextResponse
@@ -22,57 +24,112 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 MODELS = {
-    "nano": {"id": "CohereLabs/cohere-transcribe-2.0-nano", "label": "Nano (450M)"},
-    "full": {"id": "CohereLabs/cohere-transcribe-2.0", "label": "Full (2B)"},
+    "nano": {
+        "id": "handy-computer/cohere-transcribe-2.0-nano-gguf",
+        "file_prefix": "cohere-transcribe-2.0-nano",
+        "label": "Nano (450M)",
+    },
+    "full": {
+        "id": "handy-computer/cohere-transcribe-2.0-gguf",
+        "file_prefix": "cohere-transcribe-2.0",
+        "label": "Full (2B)",
+    },
 }
 DEFAULT_MODEL = "nano"
 enabled_models = [DEFAULT_MODEL]  # --full adds "full"
+model_quant = "Q8_0"
+backend_name = "cpu"
+n_threads = 0
+unload_after = 300  # seconds of inactivity before unloading a model (0 = never)
 LANGUAGES = ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"]
 SAMPLE_RATE = 16_000
 HERE = pathlib.Path(__file__).parent
 
-state = {"device": None, "models": {}, "status": {key: "waiting" for key in MODELS}}
-lock = threading.Lock()  # one inference at a time on the GPU
+state = {
+    "device": None,
+    "models": {},
+    "paths": {},
+    "last_used": {},
+    "active_live": collections.Counter(),
+    "status": {key: "waiting" for key in MODELS},
+}
+lock = threading.Lock()  # one inference / load / unload at a time
 
 
 class ModelNotReady(Exception):
     pass
 
 
-def pick_device():
-    if torch.backends.mps.is_available():
-        return "mps"
-    if torch.cuda.is_available():
-        return "cuda"
-    return "cpu"
+def _open_model(key, path):
+    model = transcribe_cpp.Model(path, backend=backend_name)
+    session = model.session(n_threads=n_threads)
+    device_desc = getattr(model.device, "description", None) or model.backend
+    state["device"] = f"transcribe.cpp {model.backend} ({device_desc}, {model_quant})"
+    state["models"][key] = (model, session)
+    state["last_used"][key] = time.monotonic()
+    return model, session
+
+
+def _ensure_loaded_locked(key):
+    if key in state["models"]:
+        state["last_used"][key] = time.monotonic()
+        return state["models"][key]
+    if state["status"].get(key) != "ready" or key not in state["paths"]:
+        raise ModelNotReady(f"{MODELS[key]['label']} is not ready ({state['status'][key]})")
+    print(f"Reloading {MODELS[key]['label']} on demand...")
+    return _open_model(key, state["paths"][key])
+
+
+def ensure_model_loaded(key):
+    with lock:
+        _ensure_loaded_locked(key)
+
+
+def _unload_locked(key):
+    pair = state["models"].pop(key, None)
+    if pair is None:
+        return False
+    model, session = pair
+    with contextlib.suppress(Exception):
+        session.close()
+    with contextlib.suppress(Exception):
+        model.close()
+    return True
+
+
+def unload_idle_models():
+    if unload_after <= 0:
+        return
+    now = time.monotonic()
+    with lock:
+        for key in list(state["models"]):
+            if state["active_live"][key] > 0:
+                continue
+            if now - state["last_used"].get(key, 0) >= unload_after:
+                if _unload_locked(key):
+                    print(f"Unloaded {MODELS[key]['label']} after {unload_after}s of inactivity.")
 
 
 def load_model(key):
-    from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
-
-    model_id = MODELS[key]["id"]
-    state["device"] = device = state["device"] or pick_device()
+    cfg = MODELS[key]
+    filename = f"{cfg['file_prefix']}-{model_quant}.gguf"
     state["status"][key] = "loading"
-    print(f"Loading {model_id} on {device}...")
+    print(f"Loading {cfg['id']}/{filename} via transcribe.cpp ({backend_name})...")
     try:
-        # Load from the local snapshot directory: with HF_HUB_OFFLINE=1, loading by repo ID
-        # silently falls back to the wrong tokenizer for word alignment (its subfolder is skipped)
-        from huggingface_hub import snapshot_download
-        path = snapshot_download(model_id)
-        processor = AutoProcessor.from_pretrained(path)
-        # bfloat16 weights are much slower than float32 on CPU
-        dtype = torch.float32 if device == "cpu" else "auto"
-        model = AutoModelForSpeechSeq2Seq.from_pretrained(path, device_map=device, dtype=dtype)
-        state["models"][key] = (processor, model)
+        path = hf_hub_download(repo_id=cfg["id"], filename=filename)
+        state["paths"][key] = path
+        with lock:
+            _open_model(key, path)
         # Warm up so the first real request isn't slow
+        state["status"][key] = "ready"
         transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32), "en", "verbatim", True, key)
     except Exception as e:
-        state["models"].pop(key, None)
+        with lock:
+            _unload_locked(key)
         state["status"][key] = f"error: {e}"
-        print(f"Failed to load {model_id}: {e}")
+        print(f"Failed to load {cfg['id']}/{filename}: {e}")
         return
-    state["status"][key] = "ready"
-    print(f"{model_id} ready.")
+    print(f"{cfg['id']}/{filename} ready on {state['device']}.")
 
 
 def decode_audio(data: bytes) -> np.ndarray:
@@ -88,32 +145,32 @@ def decode_audio(data: bytes) -> np.ndarray:
 
 
 def transcribe(audio: np.ndarray, language, mode: str, timestamps: bool, model_key: str = DEFAULT_MODEL) -> dict:
-    if model_key not in state["models"]:
-        raise ModelNotReady(f"{MODELS[model_key]['label']} is not ready ({state['status'][model_key]})")
-    processor, model = state["models"][model_key]
-    with lock, torch.inference_mode():
+    pcm = np.ascontiguousarray(audio, dtype=np.float32)
+    with lock:
+        _model, session = _ensure_loaded_locked(model_key)
         start = time.perf_counter()
-        inputs = processor.apply_transcription_request(
-            audio, language=language, transcript_mode=mode
-        ).to(model.device, dtype=model.dtype)
-        chunk_index = inputs["audio_chunk_index"]
-        if timestamps:
-            out = model.generate(**inputs, return_alignment_logits=True)
-            text = processor.decode(out.sequences, skip_special_tokens=True, audio_chunk_index=chunk_index)[0]
-            aligned = processor.align_word_timestamps(
-                [text], out.alignment_logits, inputs["attention_mask"],
-                language=language, audio_chunk_index=chunk_index,
-            )[0]
-            words = [
-                {"text": w["text"], "start": w["timestamp"][0], "end": w["timestamp"][1]}
-                for w in aligned["chunks"]
-            ]
-        else:
-            out = model.generate(**inputs)
-            text = processor.decode(out, skip_special_tokens=True, audio_chunk_index=chunk_index)[0]
-            words = None
+        try:
+            res = session.run(
+                pcm,
+                language=language,
+                transcript_style=mode,
+                timestamps="word" if timestamps else "none",
+            )
+        except transcribe_cpp.OutputTruncated as exc:
+            if exc.partial_result is None:
+                raise
+            res = exc.partial_result
         elapsed = time.perf_counter() - start
-    return {"text": text, "words": words, "elapsed": elapsed, "model": model_key}
+        state["last_used"][model_key] = time.monotonic()
+    words = (
+        [
+            {"text": w.text, "start": round(w.t0_ms / 1000.0, 3), "end": round(w.t1_ms / 1000.0, 3)}
+            for w in res.words
+        ]
+        if timestamps
+        else None
+    )
+    return {"text": res.text, "words": words, "elapsed": elapsed, "model": model_key}
 
 
 async def homepage(request: Request):
@@ -129,7 +186,9 @@ async def info(request: Request):
     return JSONResponse({
         "device": state["device"],
         "languages": LANGUAGES,
-        "models": [{"key": k, "id": m["id"], "label": m["label"], "status": state["status"][k]}
+        "unload_after": unload_after,
+        "models": [{"key": k, "id": m["id"], "label": m["label"],
+                    "status": state["status"][k], "loaded": k in state["models"]}
                    for k, m in MODELS.items() if k in enabled_models],
     })
 
@@ -339,8 +398,17 @@ async def live_endpoint(ws: WebSocket):
     mode = ws.query_params.get("mode", "verbatim")
     model_key = ws.query_params.get("model") or DEFAULT_MODEL
     if (language is not None and language not in LANGUAGES) or mode not in ("verbatim", "clean") \
-            or model_key not in state["models"]:
+            or model_key not in enabled_models or state["status"].get(model_key) != "ready":
         await ws.close(code=1008, reason="Bad language or mode, or model not ready")
+        return
+    with lock:
+        state["active_live"][model_key] += 1
+    try:
+        await asyncio.to_thread(ensure_model_loaded, model_key)
+    except ModelNotReady as e:
+        with lock:
+            state["active_live"][model_key] -= 1
+        await ws.close(code=1008, reason=str(e))
         return
     session = LiveSession(language, mode, model_key)
     closed = asyncio.Event()
@@ -377,6 +445,9 @@ async def live_endpoint(ws: WebSocket):
         pass
     finally:
         receiver.cancel()
+        with lock:
+            state["active_live"][model_key] -= 1
+            state["last_used"][model_key] = time.monotonic()
 
 
 @contextlib.asynccontextmanager
@@ -386,7 +457,23 @@ async def lifespan(app):
     for key in enabled_models:
         if key != DEFAULT_MODEL:
             threading.Thread(target=load_model, args=(key,), daemon=True).start()
-    yield
+
+    async def idle_reaper():
+        while True:
+            await asyncio.sleep(15)
+            await asyncio.to_thread(unload_idle_models)
+
+    reaper = asyncio.create_task(idle_reaper()) if unload_after > 0 else None
+    try:
+        yield
+    finally:
+        if reaper is not None:
+            reaper.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await reaper
+        with lock:
+            for key in list(state["models"]):
+                _unload_locked(key)
 
 
 app = Starlette(
@@ -407,8 +494,21 @@ if __name__ == "__main__":
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8777)
     parser.add_argument("--full", action="store_true",
-                        help="Also load the full 2B model (4.3 GB download), enabling the model picker and comparison")
+                        help="Also load the full 2B GGUF model, enabling the model picker and comparison")
+    parser.add_argument("--quant", default="Q8_0",
+                        choices=["Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0", "F16", "BF16"],
+                        help="GGUF quantization preset (default: Q8_0)")
+    parser.add_argument("--backend", default="cpu", choices=["cpu", "auto", "vulkan"],
+                        help="transcribe.cpp backend (default: cpu)")
+    parser.add_argument("--threads", type=int, default=0,
+                        help="Number of CPU threads (0 = auto)")
+    parser.add_argument("--unload-after", type=int, default=300,
+                        help="Unload idle models after N seconds of inactivity (default: 300, 0 = never)")
     args = parser.parse_args()
+    model_quant = args.quant
+    backend_name = args.backend
+    n_threads = args.threads
+    unload_after = args.unload_after
     if args.full:
         enabled_models.append("full")
     uvicorn.run(app, host=args.host, port=args.port)
